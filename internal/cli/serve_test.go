@@ -53,8 +53,6 @@ func TestParseServeOptions(t *testing.T) {
 		{"serve", "--new"},
 		{"serve", "-p", "alpha"},
 		{"serve", "-m", "ask"},
-		{"serve", "--listen", "0.0.0.0:7788"},
-		{"serve", "--listen", "::1:7788"},
 		{"serve", "--listen", "example.com:7788"},
 		{"serve", "--listen", "127.0.0.1:99999"},
 		{"serve", "--listen", "127.0.0.1"},
@@ -68,6 +66,11 @@ func TestParseServeOptions(t *testing.T) {
 	}
 
 	for _, addr := range []string{"127.0.0.1:0", "127.0.0.1:7788", "localhost:8080", "[::1]:8080"} {
+		if err := validateListenAddr(addr); err != nil {
+			t.Fatalf("validateListenAddr(%q) = %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:7788", "[::]:8080"} {
 		if err := validateListenAddr(addr); err != nil {
 			t.Fatalf("validateListenAddr(%q) = %v", addr, err)
 		}

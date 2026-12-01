@@ -123,9 +123,18 @@ func (m *runManager) Start(ctx context.Context, req RunRequest) (*RunStartResult
 	}
 	if req.SessionID != "" {
 		if active := m.runsBySession[req.SessionID]; active != nil {
-			m.mu.Unlock()
-			cancel()
-			return nil, conflict("run_active", "该 session 已有正在执行的 turn，请等待完成或先停止")
+			// 检查现有 run 是否已完成（done channel 已关闭）
+			select {
+			case <-active.done:
+				// 已完成，清理并允许新请求
+				delete(m.runsBySession, req.SessionID)
+				delete(m.runsByID, active.id)
+			default:
+				// 仍在运行，返回冲突
+				m.mu.Unlock()
+				cancel()
+				return nil, conflict("run_active", "该 session 已有正在执行的 turn，请等待完成或先停止")
+			}
 		}
 		m.runsBySession[req.SessionID] = run
 	}
@@ -490,20 +499,18 @@ func (m *runManager) Close() {
 		runs = append(runs, run)
 	}
 	m.mu.Unlock()
-	m.cancel()
+
 	for _, run := range runs {
 		run.cancel()
 	}
-	done := make(chan struct{})
-	go func() {
-		m.runWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(4 * time.Second):
-		m.logger.Warn("等待活动 turn 退出超时")
-	}
+	m.runWG.Wait()
+
+	m.mu.Lock()
+	m.runsByID = nil
+	m.runsBySession = nil
+	m.prompts = nil
+	m.subs = nil
+	m.mu.Unlock()
 }
 
 // webPrompter 把引擎的审批/提问转成 SSE 消息并等待浏览器 POST 回答。
