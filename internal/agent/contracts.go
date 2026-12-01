@@ -22,10 +22,18 @@ func (c textContract) Parse(ctx context.Context, text string) (Parsed, error) {
 		return Parsed{}, err
 	}
 	if len(c.required) > 0 {
+		sections := parseTextSections(text)
+		index := make(map[string]int, len(sections))
+		for i, section := range sections {
+			if _, ok := index[section.title]; !ok {
+				index[section.title] = i
+			}
+		}
+
 		var missing []string
-		for _, section := range c.required {
-			if !strings.Contains(text, section) {
-				missing = append(missing, section)
+		for _, required := range c.required {
+			if _, ok := index[required]; !ok {
+				missing = append(missing, required)
 			}
 		}
 		if len(missing) > 0 {
@@ -36,8 +44,66 @@ func (c textContract) Parse(ctx context.Context, text string) (Parsed, error) {
 				Hint:    "按节点 prompt 的格式要求补齐小节",
 			}
 		}
+
+		last := -1
+		for _, required := range c.required {
+			idx := index[required]
+			if idx < last {
+				return Parsed{}, &model.Error{
+					Class:   model.ErrVerificationFailed,
+					Code:    "section_order",
+					Message: fmt.Sprintf("%s 输出固定小节顺序错误：应为 %s", c.node, strings.Join(c.required, "、")),
+					Hint:    "按节点 prompt 中的顺序输出小节",
+				}
+			}
+			last = idx
+		}
+
+		var empty []string
+		for _, required := range c.required {
+			if strings.TrimSpace(sections[index[required]].body) == "" {
+				empty = append(empty, required)
+			}
+		}
+		if len(empty) > 0 {
+			return Parsed{}, &model.Error{
+				Class:   model.ErrVerificationFailed,
+				Code:    "empty_section",
+				Message: fmt.Sprintf("%s 输出固定小节内容为空：%s", c.node, strings.Join(empty, "、")),
+				Hint:    "每个小节必须写实际内容；没有内容时写“无”",
+			}
+		}
 	}
 	return Parsed{Raw: json.RawMessage(model.MustJSON(map[string]string{"text": text}))}, nil
+}
+
+type textSection struct {
+	title string
+	body  string
+}
+
+// parseTextSections 提取顶层 Markdown 小节（## 标题），并忽略代码围栏里的伪标题。
+// 契约校验只认真正的行首小节，避免把正文里出现的 "## 变更" 字符串当成小节。
+func parseTextSections(text string) []textSection {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var sections []textSection
+	current := -1
+	inFence := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+		}
+		if !inFence && strings.HasPrefix(trimmed, "## ") {
+			sections = append(sections, textSection{title: trimmed})
+			current = len(sections) - 1
+			continue
+		}
+		if current >= 0 {
+			sections[current].body += line + "\n"
+		}
+	}
+	return sections
 }
 
 // verifierContract 解析 §7.4.1 的 JSON verdict。

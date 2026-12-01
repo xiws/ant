@@ -816,7 +816,10 @@ func TestRoutesChatLayoutAssets(t *testing.T) {
 		},
 		"/assets/app.css": {
 			".chat-user-bubble", ".chat-divider", ".turn-status", ".turn-process", ".chat-assistant-footer",
-			".live-prompt", ".streaming-assistant",
+			".live-prompt", ".streaming-assistant", ".md table",
+		},
+		"/assets/markdown.js": {
+			"renderMarkdown", "appendTable", "parseTableAligns",
 		},
 		"/assets/app.js": {
 			"submitTurn", "startSession", "startTurn", "stopTurn", "onDelta", "onApproval", "onAsk", "composerKeydown",

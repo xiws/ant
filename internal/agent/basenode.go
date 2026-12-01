@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -15,6 +17,8 @@ import (
 	"github.com/xiws/ant/internal/prompt"
 	"github.com/xiws/ant/internal/provider"
 )
+
+const maxOutputTruncationRetries = 1
 
 // baseNode 实现 Node.Run：组装 → 模型 → 工具循环 → 契约解析 → 事件（§21.11）。
 type baseNode struct {
@@ -86,9 +90,19 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 		promptHash string
 		stream     = n.streamEnabled(res)
 		summary    = in.SessionSummary
+
+		// finalizing 表示上一条响应被输出上限截断，下一轮只允许输出最终文本，
+		// 不再携带工具定义，避免模型继续展开调查而再次耗尽输出预算。
+		finalizing        bool
+		truncationRetries int
+		lastFinishReason  string
 	)
 
 	for {
+		requestTools := tools
+		if finalizing {
+			requestTools = nil
+		}
 		pinned := append([]model.Message(nil), extraPinned...)
 		if userMsg.Content != "" {
 			pinned = append(pinned, userMsg)
@@ -99,7 +113,7 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 			Pricing: res.Pricing,
 			Pinned:  pinned,
 			History: conversation,
-			Tools:   tools,
+			Tools:   requestTools,
 			Summary: summary,
 			Usage:   usage,
 		})
@@ -112,7 +126,7 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 			Node:    n.spec.Name,
 			Mode:    in.Mode,
 			Project: n.projectDoc(),
-			Tools:   tools,
+			Tools:   requestTools,
 			Summary: prepared.Summary,
 			Recent:  recent,
 			Runtime: n.runtimeInfo(),
@@ -123,7 +137,7 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 		promptHash = bundle.Meta.PromptHash
 
 		if !started {
-			if err := n.emitNodeStarted(runCtx, in, res, bundle, tools); err != nil {
+			if err := n.emitNodeStarted(runCtx, in, res, bundle, requestTools); err != nil {
 				return n.partial(usage, toolCalls, changed), err
 			}
 			started = true
@@ -132,12 +146,12 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 		req := provider.ChatRequest{
 			Model:      res.Alias,
 			Messages:   bundle.Messages,
-			Tools:      tools,
+			Tools:      requestTools,
 			ToolChoice: "auto",
 			MaxTokens:  res.Capabilities.MaxOutputTokens,
 			Stream:     stream,
 		}
-		if len(tools) == 0 {
+		if len(requestTools) == 0 {
 			req.ToolChoice = "none"
 		}
 		streamed := false
@@ -158,6 +172,43 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 
 		assistant := resp.Message
 		assistant.Role = model.RoleAssistant
+		lastFinishReason = resp.FinishReason
+
+		if resp.FinishReason == "length" {
+			if len(assistant.ToolCalls) > 0 {
+				return n.partial(usage, toolCalls, changed), outputTruncatedError(n.spec.Name, lastFinishReason, usage)
+			}
+			if truncationRetries >= maxOutputTruncationRetries {
+				return n.partial(usage, toolCalls, changed), outputTruncatedError(n.spec.Name, lastFinishReason, usage)
+			}
+			// 保留已产生的部分正文供下一轮参考，但不要把空 assistant 写进消息历史。
+			if userMsg.Content != "" {
+				conversation = append(conversation, userMsg)
+				userMsg = model.Message{}
+			}
+			if assistant.Content != "" {
+				conversation = append(conversation, assistant)
+				if err := n.emitMessage(runCtx, assistant); err != nil {
+					return n.partial(usage, toolCalls, changed), err
+				}
+			}
+			conversation = append(conversation, model.Message{
+				Role: model.RoleSystem,
+				Content: "上一条响应因达到输出上限被截断。停止分析、调查和工具调用；" +
+					"现在只输出完整的最终结果。若节点要求固定小节，必须一次性补齐所有小节，无内容写“无”。",
+			})
+			truncationRetries++
+			finalizing = true
+			continue
+		}
+		if resp.FinishReason != "" && resp.FinishReason != "stop" && resp.FinishReason != "tool_calls" {
+			return n.partial(usage, toolCalls, changed), &model.Error{
+				Class:   model.ErrProviderInvalidReq,
+				Code:    "unexpected_finish_reason",
+				Message: fmt.Sprintf("节点 %s 模型响应异常结束：finish_reason=%s", n.spec.Name, resp.FinishReason),
+				Hint:    "检查模型服务状态或重试",
+			}
+		}
 		if !streamed && assistant.Content != "" && n.deps.OnText != nil {
 			n.deps.OnText(assistant.Content)
 		}
@@ -251,7 +302,9 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 				continue // 失败/被拒绝的写操作不视为进度（§8.2 无进展检测）
 			}
 			if p := toolCallPath(call.Arguments); p != "" {
-				changed = appendUnique(changed, p)
+				if rel, ok := n.workspaceRelativePath(p); ok {
+					changed = appendUnique(changed, rel)
+				}
 			}
 		}
 		if warned {
@@ -262,6 +315,10 @@ func (n *baseNode) Run(ctx context.Context, in NodeInput) (NodeOutput, error) {
 		}
 		// 下一轮不再重复 pin 用户请求：它已进入 conversation。
 		userMsg = model.Message{}
+	}
+
+	if strings.TrimSpace(finalText) == "" {
+		return n.partial(usage, toolCalls, changed), outputTruncatedError(n.spec.Name, lastFinishReason, usage)
 	}
 
 	parsed, perr := n.spec.Contract.Parse(runCtx, finalText)
@@ -444,6 +501,51 @@ func toolCallPath(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+// workspaceRelativePath 把 write/edit 参数归一为 workspace 相对路径。
+// workspace 外的 scratch 文件不计入 Changed，避免 /tmp 写入被误判为任务进度。
+func (n *baseNode) workspaceRelativePath(raw string) (string, bool) {
+	workDir := ""
+	if p, ok := n.deps.Config.(config.Paths); ok {
+		workDir = p.WorkDir()
+	}
+	if workDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			workDir = wd
+		}
+	}
+	if workDir == "" {
+		return "", false
+	}
+	abs := raw
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(workDir, abs)
+	}
+	abs = filepath.Clean(abs)
+	rel, err := filepath.Rel(filepath.Clean(workDir), abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+func outputTruncatedError(node model.NodeName, finishReason string, usage model.Usage) *model.Error {
+	reason := finishReason
+	if reason == "" {
+		reason = "empty"
+	}
+	return &model.Error{
+		Class:   model.ErrVerificationFailed,
+		Code:    "output_truncated",
+		Message: fmt.Sprintf("节点 %s 的模型输出被截断或为空（finish_reason=%s），无法得到完整最终结果", node, reason),
+		Hint:    "增大模型 maxOutputTokens、降低 reasoning 强度，或缩小任务输出范围后重试",
+		Details: map[string]any{
+			"finishReason": reason,
+			"inputTokens":  usage.Input,
+			"outputTokens": usage.Output,
+		},
+	}
 }
 
 func appendUnique(list []string, v string) []string {

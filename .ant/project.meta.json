@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-26T12:44:25.192Z",
-  "model": "deterministic",
-  "gitCommit": "e4496a9",
-  "hash": "sha256:cb4d4768816e48850ed230336f1a3a5f31dde0ef89183641393123491125320b",
-  "fileCount": 181,
-  "bytesSent": 14696
+  "generatedAt": "2026-12-01T14:22:09.947Z",
+  "model": "manual",
+  "gitCommit": "fa4f343",
+  "hash": "sha256:5591bce72ccc5cbf4a7ac7d4d3b479b8c497ded3f88806ea6b1d8377b95aca07",
+  "fileCount": 182,
+  "bytesSent": 0
 }

@@ -371,6 +371,10 @@ a:hover { text-decoration: underline; }
 .md code { background: var(--panel-2); border-radius: 4px; padding: 1px 4px; font-size: 12.5px; }
 .md pre code { background: none; padding: 0; }
 .md hr { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
+.md table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.md th, .md td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--panel-2); font-weight: 600; }
+.md tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
 .code-block { position: relative; }
 .code-block .copy-btn { position: absolute; top: 6px; right: 6px; opacity: 0.7; }
 .code-block .code-lang { position: absolute; top: 6px; left: 10px; font-size: 11px; color: var(--muted); }
@@ -973,6 +977,7 @@ html[data-theme] .app-main { background: var(--bg); }
   overflow-wrap: anywhere;
   line-height: 1.65;
 }
+.streaming-text .md { white-space: normal; }
 .streaming-reasoning {
   max-height: 180px;
   overflow: auto;

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "defaultModel": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "defaultModel": "deepseek-flash",
   "log": { "level": "error", "format": "text", "file": "" },
   "limits": {
     "maxToolTurns":200

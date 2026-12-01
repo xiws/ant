@@ -1,6 +1,7 @@
 /* app.js — ant serve UI 启动、Alpine 状态、hash 路由、htmx 片段刷新与 SSE。 */
 
 import { el, toast } from './util.js';
+import { renderMarkdown } from './markdown.js';
 import { api, ApiError } from './api.js';
 import {
   renderSessionHeader, renderChat, renderEmptyMain, renderLoading, renderErrorCard,
@@ -596,9 +597,15 @@ function openStream(id) {
 
 function closeStream() {
   clearTimeout(state.streamTimer);
+  clearTimeout(liveRenderTimer);
+  liveRenderTimer = null;
   if (state.stream) { state.stream.close(); state.stream = null; }
   state.streamId = null;
 }
+
+const LIVE_RENDER_MS = 120;
+let liveRenderTimer = null;
+let liveRenderAt = 0;
 
 function appendLiveDelta(payload) {
   if (!payload || !payload.text && !payload.reasoning) return;
@@ -608,7 +615,19 @@ function appendLiveDelta(payload) {
   updateLiveAssistant();
 }
 
+/* 流式增量可能每几十毫秒一批，Markdown 重排合并到约 120ms 一次，
+   避免每个 token 都重排整段正文（与 CLI 的“按完整块流式渲染”保持同一观感）。 */
 function updateLiveAssistant() {
+  if (liveRenderTimer) return;
+  const wait = Math.max(0, LIVE_RENDER_MS - (Date.now() - liveRenderAt));
+  liveRenderTimer = setTimeout(() => {
+    liveRenderTimer = null;
+    liveRenderAt = Date.now();
+    paintLiveAssistant();
+  }, wait);
+}
+
+function paintLiveAssistant() {
   const stream = state.streaming;
   if (!stream) return;
   const scroll = dom.scroll;
@@ -620,13 +639,19 @@ function updateLiveAssistant() {
   }
   if (!wrap) return;
   const body = wrap.querySelector('[data-role="live-text"]');
-  if (body) body.textContent = stream.text || '正在等待模型输出…';
+  if (body) mount(body, liveTextContent(stream.text));
   const reasoning = wrap.querySelector('[data-role="live-reasoning"]');
   if (reasoning) {
     reasoning.textContent = stream.reasoning || '';
     reasoning.parentElement.classList.toggle('hidden', !stream.reasoning);
   }
   if (nearBottom && dom.scroll) dom.scroll.scrollTop = dom.scroll.scrollHeight;
+}
+
+/* 流式正文复用 render.js 同一套安全 Markdown 渲染器（先转义 + 白名单语法），
+   未闭合的围栏/强调会短暂显示为文本，下一个增量到达后自然修正。 */
+function liveTextContent(text) {
+  return text ? renderMarkdown(text) : '正在等待模型输出…';
 }
 
 /* ---------- 中栏渲染 ---------- */
@@ -778,10 +803,9 @@ function renderLiveAssistant() {
     el('pre', { class: 'streaming-reasoning', dataset: { role: 'live-reasoning' }, text: stream.reasoning || '' }),
   ]);
   wrap.appendChild(reasoning);
-  wrap.appendChild(el('div', {
-    class: 'streaming-text', dataset: { role: 'live-text' },
-    text: stream.text || '正在等待模型输出…',
-  }));
+  const body = el('div', { class: 'streaming-text', dataset: { role: 'live-text' } });
+  mount(body, liveTextContent(stream.text));
+  wrap.appendChild(body);
   return wrap;
 }
 

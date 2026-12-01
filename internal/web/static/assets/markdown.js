@@ -26,6 +26,11 @@ export function renderMarkdown(text) {
     }
     if (/^\s*$/.test(line)) { i += 1; continue; }
 
+    if (isTableStart(lines, i)) {
+      i = appendTable(root, lines, i);
+      continue;
+    }
+
     const heading = line.match(/^\s{0,3}(#{1,6})\s*(\S.*)$/);
     if (heading) {
       const level = Math.min(4, heading[1].length);
@@ -69,12 +74,120 @@ export function renderMarkdown(text) {
     const paragraph = [line.trim()];
     i += 1;
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !blockStart.test(lines[i])) {
+      if (isTableStart(lines, i)) break;
       paragraph.push(lines[i].trim());
       i += 1;
     }
     root.appendChild(el('p', {}, inline(paragraph.join(' '))));
   }
   return root;
+}
+
+function isTableStart(lines, i) {
+  if (i + 1 >= lines.length) return false;
+  const header = lines[i];
+  const delimiter = lines[i + 1];
+  // 表格必须有一段表头行与分隔行；分隔行必须含竖线，避免把 setext 标题/分隔线误判成表格。
+  if (!hasUnescapedPipe(delimiter)) return false;
+  if (!hasUnescapedPipe(header)) return false;
+  if (/^\s{0,3}(#{1,6}\s*|[-+*]\s+|\d+[.)]\s+|>|```)/.test(header)) return false;
+  const headerCells = splitTableRow(header);
+  const aligns = parseTableAligns(delimiter);
+  return aligns !== null && headerCells.length > 0 && headerCells.length === aligns.length;
+}
+
+function appendTable(root, lines, start) {
+  const headerCells = splitTableRow(lines[start]);
+  const aligns = parseTableAligns(lines[start + 1]);
+  const table = el('table');
+  const thead = el('thead');
+  const headRow = el('tr');
+  for (let col = 0; col < headerCells.length; col += 1) {
+    headRow.appendChild(tableCell('th', headerCells[col], aligns[col]));
+  }
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = el('tbody');
+  let i = start + 2;
+  while (i < lines.length && !/^\s*$/.test(lines[i]) && hasUnescapedPipe(lines[i])) {
+    const cells = splitTableRow(lines[i]);
+    const row = el('tr');
+    for (let col = 0; col < headerCells.length; col += 1) {
+      row.appendChild(tableCell('td', cells[col] || '', aligns[col]));
+    }
+    tbody.appendChild(row);
+    i += 1;
+  }
+  table.appendChild(tbody);
+  root.appendChild(table);
+  return i;
+}
+
+function tableCell(tag, text, align) {
+  const attrs = align ? { style: { textAlign: align } } : null;
+  return el(tag, attrs, inline(text));
+}
+
+function parseTableAligns(line) {
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  const aligns = [];
+  for (const cell of cells) {
+    const value = cell.trim();
+    if (!/^:?-+:?$/.test(value)) return null;
+    if (value.startsWith(':') && value.endsWith(':')) aligns.push('center');
+    else if (value.endsWith(':')) aligns.push('right');
+    else if (value.startsWith(':')) aligns.push('left');
+    else aligns.push('');
+  }
+  return aligns;
+}
+
+function hasUnescapedPipe(line) {
+  let escaped = false;
+  for (const ch of String(line)) {
+    if (ch === '\\') {
+      escaped = !escaped;
+      continue;
+    }
+    if (ch === '|' && !escaped) return true;
+    escaped = false;
+  }
+  return false;
+}
+
+// 按未转义竖线切分表格行；支持 `\|` 形式的单元格内竖线。
+function splitTableRow(line) {
+  const source = String(line).trim();
+  const cells = [];
+  let buf = '';
+  let escaped = false;
+  let sawPipe = false;
+  for (const ch of source) {
+    if (escaped) {
+      if (ch === '|') buf += '|';
+      else buf += '\\' + ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(buf.trim());
+      buf = '';
+      sawPipe = true;
+      continue;
+    }
+    buf += ch;
+  }
+  if (escaped) buf += '\\';
+  cells.push(buf.trim());
+  if (sawPipe && cells.length > 0 && cells[0] === '') cells.shift();
+  if (sawPipe && cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
+  return cells;
 }
 
 function codeBlock(text, lang) {

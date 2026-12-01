@@ -259,7 +259,7 @@
 | 项 | 渲染 |
 | --- | --- |
 | 用户输入 | 右侧气泡；纯文本，保留换行；气泡下右对齐复制按钮与发送时间；块底部有分隔线 |
-| 最终助手正文 | 本轮最后一个助手正文；Markdown 子集：标题、段落、列表、引用、代码块、行内代码、粗体、链接；代码块带语言与复制；底部左下角显示复制、usage、输出时间 |
+| 最终助手正文 | 本轮最后一个助手正文；Markdown 子集：标题、段落、列表、引用、代码块、行内代码、粗体、链接、表格；代码块带语言与复制；底部左下角显示复制、usage、输出时间 |
 | 中间助手正文 | 进入可折叠执行过程，按 Markdown 渲染；不与最终回答混排 |
 | 完成状态 | `已完成 / 执行失败 / 已中断 / 执行中` + 人类可读耗时；点击展开或收起执行过程 |
 | 思考 | 仅在存在 reasoning 产物时进入执行过程；无则显示“历史未记录”，不伪造 |
@@ -1031,7 +1031,7 @@ SSE run_done/run_error
 | `internal/web/static/assets/render.js` | 对话渲染 | 会话头、turn、消息、工具卡、审批、摘要、右栏 | ~600 行 |
 | `internal/web/static/assets/trajectory.js` | 轨迹渲染 | 表格、时间线、检查器、搜索/折叠 | ~450 行 |
 | `internal/web/static/assets/diff.js` | diff 渲染 | 行号、+/-、折叠、复制 | ~180 行 |
-| `internal/web/static/assets/markdown.js` | Markdown 子集 | 转义、代码块、列表、链接 | ~200 行 |
+| `internal/web/static/assets/markdown.js` | Markdown 子集 | 转义、代码块、列表、链接、表格 | ~260 行 |
 | `internal/web/testdata/...` | 测试 fixture | 合成 session：正常、失败、中断、坏行、缺失 artifact | ~10 个文件 |
 | `internal/cli/serve.go` | serve 命令 | 解析路径、best-effort 配置、启动/打印/信号/退出码 | ~140 行 |
 | `internal/cli/serve_test.go` | 命令测试 | 参数、回环校验、`:0` 启动、优雅关闭 | ~160 行 |
