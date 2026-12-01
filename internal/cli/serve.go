@@ -126,10 +126,14 @@ func (a *App) serveLogger(cfg config.View) logx.Logger {
 	return logx.New(settings, a.stdio.Err)
 }
 
-// isLoopbackAddr 报告 listener 地址是否回环。
+// isLoopbackAddr 报告 listener 地址是否回环或为全接口（0.0.0.0/::）。
 func isLoopbackAddr(addr net.Addr) bool {
 	tcp, ok := addr.(*net.TCPAddr)
-	return ok && tcp.IP.IsLoopback()
+	if !ok {
+		return false
+	}
+	// 允许回环地址（127.0.0.1/::1）和全接口（0.0.0.0/::）
+	return tcp.IP.IsLoopback() || tcp.IP.IsUnspecified()
 }
 
 // openBrowser 尝试用系统浏览器打开 URL；失败只告警，不影响服务。

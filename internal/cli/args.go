@@ -256,10 +256,10 @@ func validateListenAddr(addr string) error {
 		return usageErrorf("--listen 需要 host:port（如 127.0.0.1:7788）：%v", err)
 	}
 	if host == "" {
-		return usageErrorf("--listen 必须显式指定回环 host（127.0.0.1、localhost 或 ::1）")
+		return usageErrorf("--listen 必须显式指定 host（127.0.0.1、localhost、::1 或 0.0.0.0）")
 	}
-	if !isLoopbackHost(host) {
-		return usageErrorf("--listen 只允许回环地址（127.0.0.1/localhost/[::1]），实际 %q", host)
+	if !isLoopbackHost(host) && host != "0.0.0.0" && host != "::" {
+		return usageErrorf("--listen 只允许回环地址（127.0.0.1/localhost/[::1]）或 0.0.0.0/::，实际 %q", host)
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 0 || n > 65535 {
@@ -342,7 +342,7 @@ Flags:
       --version            版本
 
 Serve Flags:
-      --listen string      监听地址；只允许回环地址（默认 127.0.0.1:7788）
+      --listen string      监听地址；回环地址或 0.0.0.0/::（默认 127.0.0.1:7788）
       --open               启动后尝试用系统浏览器打开
 
 Exit codes:
