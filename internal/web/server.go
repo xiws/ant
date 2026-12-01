@@ -18,24 +18,26 @@ import (
 
 // Deps 是 Web 服务的显式依赖，全部由组合根注入。
 type Deps struct {
-	WorkDir  string
-	HomeDir  string
-	Config   config.View // 可为 nil：配置非法时仍可浏览历史
-	Archive  session.Archive
-	Executor Executor // 可为 nil：此时只提供历史只读浏览
-	Clock    func() time.Time
-	Logger   logx.Logger
-	Version  string
+	WorkDir    string
+	HomeDir    string
+	Config     config.View // 可为 nil：配置非法时仍可浏览历史
+	Archive    session.Archive
+	Executor   Executor // 可为 nil：此时只提供历史只读浏览
+	Clock      func() time.Time
+	Logger     logx.Logger
+	Version    string
+	ListenAddr string // 实际监听地址（如 0.0.0.0:7788），用于 Host 校验放行
 }
 
 // Server 是本地 Web 服务；浏览只读，用户提交后可通过注入的 Executor 执行 turn。
 type Server struct {
-	deps      Deps
-	projector *Projector
-	runs      *runManager
-	mux       *http.ServeMux
-	assets    map[string]staticAsset
-	streams   atomic.Int32
+	deps       Deps
+	projector  *Projector
+	runs       *runManager
+	mux        *http.ServeMux
+	assets     map[string]staticAsset
+	streams    atomic.Int32
+	listenHost string // 监听地址的 host 部分，用于 Host 头校验
 }
 
 // 只读服务的边界上限。
@@ -64,11 +66,23 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// 提取监听地址的 host 部分，用于 Host 校验
+	listenHost := ""
+	if deps.ListenAddr != "" {
+		if host, _, err := net.SplitHostPort(deps.ListenAddr); err == nil {
+			listenHost = strings.ToLower(strings.TrimSuffix(host, "."))
+			listenHost = strings.TrimPrefix(listenHost, "[")
+			listenHost = strings.TrimSuffix(listenHost, "]")
+		}
+	}
+
 	server := &Server{
-		deps:      deps,
-		projector: NewProjector(deps.Archive, deps.Config, deps.WorkDir, deps.HomeDir, deps.Clock),
-		mux:       http.NewServeMux(),
-		assets:    assets,
+		deps:       deps,
+		projector:  NewProjector(deps.Archive, deps.Config, deps.WorkDir, deps.HomeDir, deps.Clock),
+		mux:        http.NewServeMux(),
+		assets:     assets,
+		listenHost: listenHost,
 	}
 	if deps.Executor != nil {
 		server.runs = newRunManager(deps.Executor, deps.Clock, deps.Logger)
@@ -206,13 +220,14 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 }
 
 // hostCheck 只允许 localhost/127.0.0.1/[::1]（含端口），防 DNS rebinding。
+// 如果服务监听在 0.0.0.0/::，也允许通过该地址或本机 IP 访问。
 func (s *Server) hostCheck(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isAllowedHost(r.Host) {
+		if !s.isAllowedHost(r.Host) {
 			writeAPIError(w, &apiErr{
 				class:   "bad_request",
 				code:    "host_not_allowed",
-				message: "只允许通过 localhost/127.0.0.1/[::1] 访问本地服务",
+				message: "只允许通过 localhost/127.0.0.1/[::1] 访问本地服务（监听在 0.0.0.0/:: 时也允许通过该地址或本机 IP 访问）",
 				status:  http.StatusForbidden,
 			})
 			return
@@ -221,8 +236,9 @@ func (s *Server) hostCheck(next http.Handler) http.Handler {
 	})
 }
 
-// isAllowedHost 判断 Host 头是否为回环地址。
-func isAllowedHost(hostport string) bool {
+// isAllowedHost 判断 Host 头是否为允许的地址。
+// 如果服务监听在 0.0.0.0/::，则允许通过回环地址、监听地址本身或本机 IP 访问。
+func (s *Server) isAllowedHost(hostport string) bool {
 	host := strings.TrimSpace(hostport)
 	if host == "" {
 		return false
@@ -233,12 +249,55 @@ func isAllowedHost(hostport string) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	host = strings.TrimPrefix(host, "[")
 	host = strings.TrimSuffix(host, "]")
+
+	// 标准回环地址始终允许
 	switch host {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
 		return true
+	}
+
+	// 如果服务监听在全接口地址，允许通过监听地址本身或本机 IP 访问
+	if s.listenHost == "0.0.0.0" || s.listenHost == "::" {
+		if host == "0.0.0.0" || host == "::" {
+			return true
+		}
+		// 检查是否为本机 IP 地址
+		if ip := net.ParseIP(host); ip != nil {
+			if s.isLocalIP(ip) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// isLocalIP 检查 IP 是否为本机的网络接口 IP
+func (s *Server) isLocalIP(ip net.IP) bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ifaceIP net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ifaceIP = v.IP
+			case *net.IPAddr:
+				ifaceIP = v.IP
+			}
+			if ifaceIP != nil && ifaceIP.Equal(ip) {
+				return true
+			}
+		}
 	}
 	return false
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,6 +149,283 @@ func TestRoutesHealthAndSecurity(t *testing.T) {
 	postResp.Body.Close()
 	if postResp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("POST status = %d, want 503", postResp.StatusCode)
+	}
+}
+
+func TestHostCheckWithZeroZeroZeroZero(t *testing.T) {
+	// 测试监听在 0.0.0.0 时，允许通过 0.0.0.0 Host 头访问
+	work, _ := projectorFixture(t)
+	home := filepath.Join(work, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, "models.json"), `{
+		"schemaVersion": 1,
+		"providers": {
+			"p1": {
+				"api": "openai-completions",
+				"baseUrl": "http://127.0.0.1:1/v1",
+				"apiKey": "sk-secret-value",
+				"models": [{"id": "real-1", "name": "alpha", "contextWindow": 100000, "supportsTools": true}]
+			}
+		}
+	}`)
+	write(filepath.Join(home, "settings.json"), `{"defaultModel":"alpha"}`)
+	write(filepath.Join(work, ".ant", "settings.json"), `{"defaultModel":"alpha"}`)
+
+	cfg, err := config.NewLoader().Load(context.Background(), config.Options{WorkDir: work, HomeDir: home})
+	if err != nil {
+		t.Fatalf("config load: %v", err)
+	}
+
+	// 创建监听在 0.0.0.0 的服务器
+	server, err := New(Deps{
+		WorkDir:    work,
+		HomeDir:    home,
+		Config:     cfg,
+		Archive:    session.NewArchive(work),
+		Clock:      time.Now,
+		Version:    "test",
+		ListenAddr: "0.0.0.0:7788",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.Handler())
+	t.Cleanup(ts.Close)
+
+	// 通过 0.0.0.0 Host 头访问应该成功
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "0.0.0.0:7788"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("0.0.0.0 host status = %d, want 200", resp.StatusCode)
+	}
+
+	// 通过 localhost 访问也应该成功
+	req, err = http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "localhost:7788"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("localhost host status = %d, want 200", resp.StatusCode)
+	}
+
+	// 非回环 Host 依然应该被拒绝
+	req, err = http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "evil.example"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("evil host status = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestHostCheckWithIPv6Unspecified(t *testing.T) {
+	// 测试监听在 :: 时，允许通过 :: Host 头访问
+	work, _ := projectorFixture(t)
+	home := filepath.Join(work, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, "models.json"), `{
+		"schemaVersion": 1,
+		"providers": {
+			"p1": {
+				"api": "openai-completions",
+				"baseUrl": "http://127.0.0.1:1/v1",
+				"apiKey": "sk-secret-value",
+				"models": [{"id": "real-1", "name": "alpha", "contextWindow": 100000, "supportsTools": true}]
+			}
+		}
+	}`)
+	write(filepath.Join(home, "settings.json"), `{"defaultModel":"alpha"}`)
+	write(filepath.Join(work, ".ant", "settings.json"), `{"defaultModel":"alpha"}`)
+
+	cfg, err := config.NewLoader().Load(context.Background(), config.Options{WorkDir: work, HomeDir: home})
+	if err != nil {
+		t.Fatalf("config load: %v", err)
+	}
+
+	// 创建监听在 :: 的服务器
+	server, err := New(Deps{
+		WorkDir:    work,
+		HomeDir:    home,
+		Config:     cfg,
+		Archive:    session.NewArchive(work),
+		Clock:      time.Now,
+		Version:    "test",
+		ListenAddr: "[::]:7788",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.Handler())
+	t.Cleanup(ts.Close)
+
+	// 通过 :: Host 头访问应该成功
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "[::]:7788"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf(":: host status = %d, want 200", resp.StatusCode)
+	}
+
+	// 通过 localhost 访问也应该成功
+	req, err = http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "localhost:7788"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("localhost host status = %d, want 200", resp.StatusCode)
+	}
+
+	// 非回环 Host 依然应该被拒绝
+	req, err = http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "evil.example"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("evil host status = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestIsLocalIP(t *testing.T) {
+	work, _ := projectorFixture(t)
+	home := filepath.Join(work, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, "models.json"), `{
+		"schemaVersion": 1,
+		"providers": {
+			"p1": {
+				"api": "openai-completions",
+				"baseUrl": "http://127.0.0.1:1/v1",
+				"apiKey": "sk-secret-value",
+				"models": [{"id": "real-1", "name": "alpha", "contextWindow": 100000, "supportsTools": true}]
+			}
+		}
+	}`)
+	write(filepath.Join(home, "settings.json"), `{"defaultModel":"alpha"}`)
+	write(filepath.Join(work, ".ant", "settings.json"), `{"defaultModel":"alpha"}`)
+
+	cfg, err := config.NewLoader().Load(context.Background(), config.Options{WorkDir: work, HomeDir: home})
+	if err != nil {
+		t.Fatalf("config load: %v", err)
+	}
+
+	server, err := New(Deps{
+		WorkDir:    work,
+		HomeDir:    home,
+		Config:     cfg,
+		Archive:    session.NewArchive(work),
+		Clock:      time.Now,
+		Version:    "test",
+		ListenAddr: "0.0.0.0:7788",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 测试本地回环 IP
+	if !server.isLocalIP(net.ParseIP("127.0.0.1")) {
+		t.Fatal("127.0.0.1 should be local IP")
+	}
+	if !server.isLocalIP(net.ParseIP("::1")) {
+		t.Fatal("::1 should be local IP")
+	}
+
+	// 测试非本地 IP
+	if server.isLocalIP(net.ParseIP("8.8.8.8")) {
+		t.Fatal("8.8.8.8 should not be local IP")
+	}
+	if server.isLocalIP(net.ParseIP("192.168.1.100")) {
+		t.Fatal("192.168.1.100 should not be local IP (unless it happens to be local)")
+	}
+
+	// 测试监听在 127.0.0.1 时不允许本地 IP（除非是回环）
+	server2, err := New(Deps{
+		WorkDir:    work,
+		HomeDir:    home,
+		Config:     cfg,
+		Archive:    session.NewArchive(work),
+		Clock:      time.Now,
+		Version:    "test",
+		ListenAddr: "127.0.0.1:7788",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 127.0.0.1 监听时，isAllowedHost 应该拒绝非回环本地 IP
+	// 但 isLocalIP 本身仍然应该返回 true（它是独立的检查）
+	if !server2.isLocalIP(net.ParseIP("127.0.0.1")) {
+		t.Fatal("127.0.0.1 should be local IP even for loopback server")
 	}
 }
 

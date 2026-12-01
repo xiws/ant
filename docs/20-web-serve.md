@@ -142,7 +142,7 @@
 | --- | --- | --- |
 | R-WEB-01 | MUST | 提供 `ant serve [--listen addr] [--open]`；无参数时监听 `127.0.0.1:7788` |
 | R-WEB-02 | MUST | 启动后打印可点击的本地 URL、workspace、home、本地交互提示；`--open` 才尝试打开浏览器 |
-| R-WEB-03 | MUST | 只接受回环地址；`0.0.0.0`、`::`、非 `localhost`/回环 IP 的主机名一律拒绝（退出码 2） |
+| R-WEB-03 | MUST | 允许监听回环地址（`127.0.0.1`/`localhost`/`[::1]`）或全接口（`0.0.0.0`/`::`）；Host 头校验只允许回环地址，或监听地址本身、本机 IP（当监听在 `0.0.0.0`/`::` 时） |
 | R-WEB-04 | MUST | 不要求账号、登录、注册、访问令牌、Cookie 或任何身份输入；页面打开即可浏览和提交任务 |
 | R-WEB-05 | MUST | 收到 SIGINT/SIGTERM 时优雅关闭（默认 5s），退出码 0 |
 | R-WEB-06 | MUST | 不改变既有子命令与 `ant [prompt]` 行为；`ant serve` 启动时不打开/创建 session；只有用户提交 turn 时才打开 session、取锁并写事件 |
@@ -1135,7 +1135,7 @@ case "--open":
 - `opts.command == "serve"` 时：
   - 拒绝 `opts.prompt != ""` 或 `len(opts.rest) > 0`（serve 不接受任务文本）；
   - 拒绝 `--json`（stdout 不输出 NDJSON；服务日志走 stderr）；
-  - `--listen` 必须是 `host:port`，端口 1–65535；`host` 为空、`0.0.0.0`、`::` 一律拒绝；
+  - `--listen` 必须是 `host:port`，端口 1–65535；`host` 为空拒绝；允许回环地址（`127.0.0.1`/`localhost`/`::1`）或全接口（`0.0.0.0`/`::`）；
   - 允许 `127.0.0.1:0` 用于测试；实际端口从 listener 读取后打印。
 
 `usageText` 与 `commandHelp` 增补：
@@ -1143,7 +1143,7 @@ case "--open":
 ```text
 ant serve [--listen 127.0.0.1:7788] [--open]
 
-  --listen string   监听地址；只允许回环地址（默认 127.0.0.1:7788）
+  --listen string   监听地址；回环地址或 0.0.0.0/::（默认 127.0.0.1:7788）
   --open            启动后尝试用系统浏览器打开
 ```
 
@@ -1456,7 +1456,7 @@ Cross-Origin-Resource-Policy: same-origin
 8. 窄屏 800px：侧栏收成图标栏；右栏可覆盖；键盘可达。
 9. 在 composer 输入内容：Enter/发送按钮直接创建或续跑并执行；SSE 实时显示增量、工具事件和终态；运行中可停止。若触发审批或 ask，页面出现可操作卡片并能继续执行。
 10. 在左栏输入搜索或切换 mode/status：htmx 刷新 `#session-list`，选中项高亮保持；`/ui/status` 显示 workspace/版本/监听地址。
-11. `curl -H 'Host: evil' http://127.0.0.1:7788/api/health` 返回 403；`ant serve --listen 0.0.0.0:7788` 退出 2。
+11. `curl -H 'Host: evil' http://127.0.0.1:7788/api/health` 返回 403；`ant serve --listen 0.0.0.0:7788` 启动成功，`curl -H 'Host: 0.0.0.0' http://0.0.0.0:7788/api/health` 返回 200，`curl -H 'Host: <本机IP>' http://<本机IP>:7788/api/health` 返回 200。
 12. Ctrl-C：优雅停止，退出码 0；活动 run 被取消，session 锁释放。
 
 ### 22.11.4 性能目标

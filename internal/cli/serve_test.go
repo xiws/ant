@@ -267,3 +267,45 @@ func TestRunServeExitCodeZeroOnCancel(t *testing.T) {
 		t.Fatalf("serve must not create .ant/sessions (stat err = %v)", err)
 	}
 }
+
+func TestServeWithZeroZeroZeroZero(t *testing.T) {
+	work := t.TempDir()
+	home := filepath.Join(work, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := &safeBuffer{}
+	errOut := &safeBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(ctx, []string{"serve", "--listen", "0.0.0.0:0"}, Stdio{
+			In:    strings.NewReader(""),
+			Out:   out,
+			Err:   errOut,
+			IsTTY: false,
+			Env:   append(os.Environ(), "ANT_HOME="+home),
+		})
+	}()
+	waitForServeOutput(t, out, 5*time.Second)
+
+	// 验证服务启动在 0.0.0.0
+	text := out.String()
+	if !strings.Contains(text, "serve: http://0.0.0.0:") && !strings.Contains(text, "serve: http://[::]:") {
+		// 可能解析为具体 IP，检查是否至少启动了
+		if !strings.Contains(text, "serve: http://") {
+			t.Fatalf("serve output missing URL: %q", text)
+		}
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("Run(serve) exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("Run(serve) did not stop")
+	}
+}

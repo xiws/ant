@@ -30,32 +30,7 @@ func (a *App) runServe(ctx context.Context) int {
 		fmt.Fprintf(a.stdio.Err, "[ant] 配置告警：%s\n", formatError(cfgErr))
 	}
 
-	// 2. 历史归档 + 可交互执行器 + Web 服务。
-	archive := session.NewArchive(wd)
-	logger := a.serveLogger(cfg)
-	executor := &webExecutor{
-		workDir: wd,
-		homeDir: a.homeDir(),
-		env:     a.stdio.Env,
-		cfg:     cfg,
-		clock:   a.clock,
-	}
-	srv, err := web.New(web.Deps{
-		WorkDir:  wd,
-		HomeDir:  a.homeDir(),
-		Config:   cfg,
-		Archive:  archive,
-		Executor: executor,
-		Clock:    a.clock,
-		Logger:   logger,
-		Version:  version.Version,
-	})
-	if err != nil {
-		fmt.Fprintln(a.stdio.Err, "[ant] serve 初始化失败："+formatError(err))
-		return 1
-	}
-
-	// 3. 监听并校验回环。
+	// 3. 监听并校验回环（需先解析 listen 地址，传给 web.New 用于 Host 校验）。
 	listen := a.opts.listen
 	if listen == "" {
 		listen = "127.0.0.1:7788"
@@ -67,8 +42,34 @@ func (a *App) runServe(ctx context.Context) int {
 	}
 	if !isLoopbackAddr(ln.Addr()) {
 		_ = ln.Close()
-		fmt.Fprintln(a.stdio.Err, "[ant] 拒绝非回环地址；ant serve 只允许 127.0.0.1/localhost/[::1]")
+		fmt.Fprintln(a.stdio.Err, "[ant] 拒绝非回环地址；ant serve 只允许 127.0.0.1/localhost/[::1] 或 0.0.0.0/::")
 		return 2
+	}
+
+	// 2. 历史归档 + 可交互执行器 + Web 服务。
+	archive := session.NewArchive(wd)
+	logger := a.serveLogger(cfg)
+	executor := &webExecutor{
+		workDir: wd,
+		homeDir: a.homeDir(),
+		env:     a.stdio.Env,
+		cfg:     cfg,
+		clock:   a.clock,
+	}
+	srv, err := web.New(web.Deps{
+		WorkDir:    wd,
+		HomeDir:    a.homeDir(),
+		Config:     cfg,
+		Archive:    archive,
+		Executor:   executor,
+		Clock:      a.clock,
+		Logger:     logger,
+		Version:    version.Version,
+		ListenAddr: listen,
+	})
+	if err != nil {
+		fmt.Fprintln(a.stdio.Err, "[ant] serve 初始化失败："+formatError(err))
+		return 1
 	}
 
 	url := "http://" + ln.Addr().String()
